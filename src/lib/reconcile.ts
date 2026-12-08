@@ -4,6 +4,7 @@ import type {
   Kpis,
   ReconciledOrder,
   SkuStats,
+  SkuStatsSummary,
 } from './types'
 import { isCancelledStatus } from './mapper'
 
@@ -37,7 +38,8 @@ export function reconcile(
     const serviceFee = items.reduce((s, i) => s + i.serviceFee, 0)
     const totalFees = commissionFee + paymentFee + serviceFee
     const statusText = items[0]?.orderStatus ?? ''
-    const sku = items.length === 1 ? items[0].sku : `${items[0].sku} +${items.length - 1}`
+    const skus = [...new Set(items.map((item) => item.sku))]
+    const sku = skus.length === 1 ? skus[0] : `หลาย SKU: ${skus.join(', ')}`
     const productName =
       items.length === 1
         ? items[0].productName
@@ -45,7 +47,7 @@ export function reconcile(
 
     const cancelled = isCancelledStatus(statusText)
     const inIncomeFile = payoutByOrder.has(orderId)
-    const actualPayout = payoutByOrder.get(orderId) ?? 0
+    const actualPayout = inIncomeFile ? payoutByOrder.get(orderId)! : null
     const expectedPayout = productPrice - totalFees
 
     let status: ReconciledOrder['status']
@@ -54,7 +56,7 @@ export function reconcile(
     } else if (!hasIncomeFile) {
       status = 'pending'
     } else if (inIncomeFile) {
-      const diff = actualPayout - expectedPayout
+      const diff = (actualPayout ?? 0) - expectedPayout
       status = Math.abs(diff) < 0.01 ? 'matched' : 'discrepancy'
     } else {
       status = 'pending'
@@ -64,15 +66,21 @@ export function reconcile(
     const orderPacking = cancelled ? 0 : packingCost
     const totalCost = unitCost + orderPacking
 
-    // Cancelled orders: revenue returned, merchant eats fees + goods cost (if not recovered)
-    const netProfit = cancelled
-      ? -totalFees - unitCost + actualPayout
-      : actualPayout - unitCost - orderPacking
+    // A profit is realized only after a payout row exists; pending/cancelled-without-settlement stays unknown.
+    const netProfit = status === 'pending' || actualPayout === null
+      ? null
+      : cancelled
+        ? -totalFees - unitCost + actualPayout
+        : actualPayout - unitCost - orderPacking
+    const estimatedProfit = status === 'pending' && !cancelled
+      ? expectedPayout - unitCost - orderPacking
+      : null
 
     results.push({
       orderId,
       status,
       sku,
+      skus,
       productName,
       quantity: qty,
       productPrice,
@@ -83,11 +91,12 @@ export function reconcile(
       grossRevenue: cancelled ? 0 : productPrice,
       actualPayout,
       expectedPayout,
-      discrepancy: status === 'discrepancy' ? actualPayout - expectedPayout : 0,
+      discrepancy: status === 'discrepancy' ? (actualPayout ?? 0) - expectedPayout : 0,
       unitCost,
       packingCost: orderPacking,
       totalCost,
       netProfit,
+      estimatedProfit,
       reviewed: false,
     })
   }
@@ -98,18 +107,21 @@ export function reconcile(
 export function computeKpis(orders: ReconciledOrder[]): Kpis {
   const active = orders.filter((o) => o.status !== 'cancelled')
   const cancelled = orders.filter((o) => o.status === 'cancelled')
+  const settledActive = active.filter((o) => o.status !== 'pending' && o.netProfit !== null)
   const grossSales = active.reduce((s, o) => s + o.productPrice, 0)
+  const realizedGrossSales = settledActive.reduce((s, o) => s + o.productPrice, 0)
   const totalCommission = orders.reduce((s, o) => s + o.commissionFee, 0)
   const totalPaymentFee = orders.reduce((s, o) => s + o.paymentFee, 0)
   const totalServiceFee = orders.reduce((s, o) => s + o.serviceFee, 0)
-  const actualPayout = orders.reduce((s, o) => s + o.actualPayout, 0)
+  const actualPayout = orders.reduce((s, o) => s + (o.actualPayout ?? 0), 0)
   const totalCogs = orders.reduce((s, o) => s + o.unitCost, 0)
   const totalPacking = orders.reduce((s, o) => s + o.packingCost, 0)
-  const cancelledLoss = cancelled.reduce(
-    (s, o) => s + o.totalFees + o.unitCost,
-    0,
-  )
-  const netProfit = active.reduce((s, o) => s + o.netProfit, 0) - cancelledLoss
+  const netProfit = orders
+    .filter((o) => o.netProfit !== null)
+    .reduce((s, o) => s + (o.netProfit ?? 0), 0)
+  const pendingProfitEstimate = orders
+    .filter((o) => o.status === 'pending')
+    .reduce((s, o) => s + (o.estimatedProfit ?? 0), 0)
 
   const discrepancyAmount = orders
     .filter((o) => o.status === 'discrepancy')
@@ -125,25 +137,35 @@ export function computeKpis(orders: ReconciledOrder[]): Kpis {
     totalServiceFee,
     totalFees: totalCommission + totalPaymentFee + totalServiceFee,
     actualPayout,
+    realizedGrossSales,
     totalCogs,
     totalPacking,
     netProfit,
-    netMargin: grossSales > 0 ? (netProfit / grossSales) * 100 : 0,
+    netMargin: realizedGrossSales > 0 ? (netProfit / realizedGrossSales) * 100 : 0,
+    pendingProfitEstimate,
     discrepancyAmount,
     pendingAmount,
     matchedCount: orders.filter((o) => o.status === 'matched').length,
     discrepancyCount: orders.filter((o) => o.status === 'discrepancy').length,
     pendingCount: orders.filter((o) => o.status === 'pending').length,
     cancelledCount: cancelled.length,
-    lossCount: active.filter((o) => o.netProfit < 0).length,
+    lossCount: settledActive.filter((o) => (o.netProfit ?? 0) < 0).length,
   }
 }
 
-export function skuStats(orders: ReconciledOrder[], costs: Record<string, number>): SkuStats[] {
+export function skuStats(
+  orders: ReconciledOrder[],
+  costs: Record<string, number>,
+): SkuStatsSummary {
   const map = new Map<string, SkuStats>()
+  let excludedMultiSkuOrderCount = 0
   for (const o of orders) {
-    if (o.status === 'cancelled') continue
-    const key = o.sku
+    if (o.status === 'cancelled' || o.status === 'pending' || o.netProfit === null) continue
+    if (o.skus.length !== 1) {
+      excludedMultiSkuOrderCount++
+      continue
+    }
+    const key = o.skus[0]
     let s = map.get(key)
     if (!s) {
       s = {
@@ -170,7 +192,10 @@ export function skuStats(orders: ReconciledOrder[], costs: Record<string, number
   for (const s of list) {
     s.marginPct = s.grossRevenue > 0 ? (s.netProfit / s.grossRevenue) * 100 : 0
   }
-  return list.sort((a, b) => b.netProfit - a.netProfit)
+  return {
+    items: list.sort((a, b) => b.netProfit - a.netProfit),
+    excludedMultiSkuOrderCount,
+  }
 }
 
 export function formatBaht(n: number): string {

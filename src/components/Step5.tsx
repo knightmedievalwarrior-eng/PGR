@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { FileDown, Copy, Save, History, Trash2, Check } from 'lucide-react'
 import * as XLSX from 'xlsx'
-import type { Kpis, PeriodSnapshot, ReconciledOrder, SkuStats } from '../lib/types'
+import type { Kpis, PeriodSnapshot, ReconciledOrder } from '../lib/types'
 import { formatBaht, skuStats } from '../lib/reconcile'
 import { loadHistory, saveHistory } from '../lib/storage'
 
@@ -19,9 +19,9 @@ export default function Step5({
   const [periodName, setPeriodName] = useState('')
   const [history, setHistory] = useState<PeriodSnapshot[]>(() => loadHistory())
 
-  const stats: SkuStats[] = skuStats(orders, {})
+  const skuSummary = skuStats(orders, {})
   const anomalies = orders.filter(
-    (o) => o.status === 'discrepancy' || (o.status !== 'cancelled' && o.netProfit < 0),
+    (o) => o.status === 'discrepancy' || (o.status !== 'cancelled' && o.netProfit !== null && o.netProfit < 0),
   )
 
   function exportExcel() {
@@ -37,10 +37,12 @@ export default function Step5({
       ['ค่าบริการ/คูปอง', kpis.totalServiceFee],
       ['ค่าธรรมเนียมแพลตฟอร์มรวม', kpis.totalFees],
       ['ยอดเงินโอนสุทธิจริง', kpis.actualPayout],
-      ['ต้นทุนสินค้า (COGS)', kpis.totalCogs],
-      ['ค่าแพ็กรวม', kpis.totalPacking],
-      ['กำไรสุทธิจริง', kpis.netProfit],
-      ['อัตรากำไรขั้นสุทธิ (%)', Number(kpis.netMargin.toFixed(2))],
+      ['ยอดขายที่มีรายการโอนแล้ว', kpis.realizedGrossSales],
+      ['ต้นทุนสินค้า (COGS) — ทุกออเดอร์', kpis.totalCogs],
+      ['ค่าแพ็กรวม — ทุกออเดอร์', kpis.totalPacking],
+      ['กำไรสุทธิที่รับรู้แล้ว', kpis.netProfit],
+      ['กำไรคาดการณ์จากออเดอร์รอโอน', kpis.pendingProfitEstimate],
+      ['Margin ของยอดขายที่มีรายการโอนแล้ว (%)', Number(kpis.netMargin.toFixed(2))],
       ['ส่วนต่างที่ถูกหักเกิน', kpis.discrepancyAmount],
       ['ยอดค้างโอน', kpis.pendingAmount],
       [],
@@ -58,6 +60,7 @@ export default function Step5({
     const anomalyRows = anomalies.map((o) => ({
       'Order ID': o.orderId,
       SKU: o.sku,
+      'SKU ทั้งหมดในออเดอร์': o.skus.join(', '),
       สถานะ:
         o.status === 'discrepancy'
           ? 'ยอดโอนไม่ตรง'
@@ -68,7 +71,8 @@ export default function Step5({
       'โอนจริง': o.actualPayout,
       'ส่วนต่าง': o.discrepancy,
       'ต้นทุนรวม': o.totalCost,
-      'กำไร/ขาดทุน': o.netProfit,
+      'กำไรที่รับรู้แล้ว': o.netProfit,
+      'กำไรคาดการณ์': o.estimatedProfit,
     }))
     const wsAnom = XLSX.utils.json_to_sheet(
       anomalyRows.length
@@ -77,18 +81,26 @@ export default function Step5({
     )
     XLSX.utils.book_append_sheet(wb, wsAnom, 'รายการมีปัญหา-ต้องตามเงิน')
 
-    const skuRows = stats.map((s) => ({
+    const skuRows = skuSummary.items.map((s) => ({
       SKU: s.sku,
       'จำนวน (ชิ้น)': s.unitsSold,
-      'รายได้รวม': s.grossRevenue,
+      'รายได้จากออเดอร์ที่โอนแล้ว': s.grossRevenue,
       'ค่าธรรมเนียม': s.totalFees,
       'ต้นทุนรวม': s.totalCost,
-      'กำไรสุทธิ': s.netProfit,
+      'กำไรที่รับรู้แล้ว': s.netProfit,
       'Margin %': Number(s.marginPct.toFixed(2)),
     }))
-    const wsSku = XLSX.utils.json_to_sheet(
-      skuRows.length ? skuRows : [{ SKU: '-', หมายเหตุ: 'ไม่มีข้อมูล' }],
-    )
+    const skuNote = skuSummary.excludedMultiSkuOrderCount > 0
+      ? `รวมเฉพาะออเดอร์ที่มี SKU เดียว; ยกเว้น ${skuSummary.excludedMultiSkuOrderCount} ออเดอร์ที่โอนแล้วและมีหลาย SKU เพราะไม่มีการจัดสรรยอดโอน/ค่าธรรมเนียมระดับสินค้า`
+      : 'รวมเฉพาะออเดอร์ที่มี SKU เดียวและโอนแล้ว; ไม่มีการจัดสรรยอดระดับออเดอร์ไปยัง SKU'
+    const wsSku = XLSX.utils.aoa_to_sheet([
+      ['หมายเหตุ', skuNote],
+      [],
+      ['SKU', 'จำนวน (ชิ้น)', 'รายได้จากออเดอร์ที่โอนแล้ว', 'ค่าธรรมเนียม', 'ต้นทุนรวม', 'กำไรที่รับรู้แล้ว', 'Margin %'],
+      ...(skuRows.length
+        ? skuRows.map((s) => [s.SKU, s['จำนวน (ชิ้น)'], s['รายได้จากออเดอร์ที่โอนแล้ว'], s['ค่าธรรมเนียม'], s['ต้นทุนรวม'], s['กำไรที่รับรู้แล้ว'], s['Margin %']])
+        : [['-', '', '', '', '', '', 'ยังไม่มีข้อมูล']]),
+    ])
     XLSX.utils.book_append_sheet(wb, wsSku, 'กำไรแยกตามสินค้า')
 
     const fullRows = orders.map((o) => ({
@@ -102,6 +114,7 @@ export default function Step5({
               ? 'รอโอนเงิน'
               : 'ยกเลิก/ตีกลับ',
       SKU: o.sku,
+      'SKU ทั้งหมดในออเดอร์': o.skus.join(', '),
       ชื่อสินค้า: o.productName,
       'จำนวน (ชิ้น)': o.quantity,
       'ราคาขาย': o.productPrice,
@@ -114,7 +127,8 @@ export default function Step5({
       'ส่วนต่าง': o.discrepancy,
       'ต้นทุนสินค้า': o.unitCost,
       'ค่าแพ็ก': o.packingCost,
-      'กำไร/ขาดทุนสุทธิ': o.netProfit,
+      'กำไรที่รับรู้แล้ว': o.netProfit,
+      'กำไรคาดการณ์ (กรณีรอโอน)': o.estimatedProfit,
     }))
     const wsFull = XLSX.utils.json_to_sheet(fullRows)
     XLSX.utils.book_append_sheet(wb, wsFull, 'รายละเอียดรายออเดอร์')
@@ -129,8 +143,9 @@ export default function Step5({
       `💰 ยอดขายรวม: ${formatBaht(kpis.grossSales)} บาท`,
       `🏦 ค่าธรรมเนียมแพลตฟอร์มรวม: ${formatBaht(kpis.totalFees)} บาท (คอมฯ ${formatBaht(kpis.totalCommission)} / ชำระเงิน ${formatBaht(kpis.totalPaymentFee)} / บริการ ${formatBaht(kpis.totalServiceFee)})`,
       `💸 ยอดเงินโอนสุทธิจริง: ${formatBaht(kpis.actualPayout)} บาท`,
-      `📦 ต้นทุนสินค้า+ค่าแพ็ก: ${formatBaht(kpis.totalCogs + kpis.totalPacking)} บาท`,
-      `✅ กำไรสุทธิจริง: ${formatBaht(kpis.netProfit)} บาท (Margin ${kpis.netMargin.toFixed(1)}%)`,
+      `📦 ต้นทุนสินค้า+ค่าแพ็กทุกออเดอร์: ${formatBaht(kpis.totalCogs + kpis.totalPacking)} บาท`,
+      `✅ กำไรสุทธิที่รับรู้แล้ว: ${formatBaht(kpis.netProfit)} บาท (Margin ${kpis.netMargin.toFixed(1)}% ของยอดขายที่มีรายการโอนแล้ว)`,
+      `🔎 กำไรคาดการณ์จากออเดอร์รอโอน: ${formatBaht(kpis.pendingProfitEstimate)} บาท (ยังไม่ใช่ยอดรับเงินจริง)`,
       `🚨 ต้องตามเงิน: ${formatBaht(Math.abs(kpis.discrepancyAmount))} บาท (โดนหักเกิน ${kpis.discrepancyCount} ออเดอร์)`,
       `⏳ ค้างโอน: ${formatBaht(kpis.pendingAmount)} บาท (${kpis.pendingCount} ออเดอร์)`,
       `📦 ออเดอร์ยกเลิก/ตีกลับ: ${kpis.cancelledCount} ออเดอร์`,
@@ -167,6 +182,8 @@ export default function Step5({
       totalCost: kpis.totalCogs + kpis.totalPacking,
       netProfit: kpis.netProfit,
       netMargin: kpis.netMargin,
+      pendingProfitEstimate: kpis.pendingProfitEstimate,
+      profitModelVersion: 2,
       discrepancyAmount: kpis.discrepancyAmount,
       pendingAmount: kpis.pendingAmount,
       orderCount: orders.length,
@@ -251,7 +268,8 @@ export default function Step5({
                   <th className="px-3 py-2 font-semibold">ชื่องวด</th>
                   <th className="px-3 py-2 font-semibold">บันทึกเมื่อ</th>
                   <th className="px-3 py-2 text-right font-semibold">ยอดขาย</th>
-                  <th className="px-3 py-2 text-right font-semibold">กำไรสุทธิ</th>
+                  <th className="px-3 py-2 text-right font-semibold">กำไรที่รับรู้แล้ว</th>
+                  <th className="px-3 py-2 text-right font-semibold">กำไรคาดการณ์จากออเดอร์ค้าง</th>
                   <th className="px-3 py-2 text-right font-semibold">Margin</th>
                   <th className="px-3 py-2 text-right font-semibold">ต้องตามเงิน</th>
                   <th className="px-3 py-2" />
@@ -267,12 +285,19 @@ export default function Step5({
                     <td className="px-3 py-2 text-right">{formatBaht(h.grossSales)}</td>
                     <td
                       className={`px-3 py-2 text-right font-bold ${
-                        h.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                        h.profitModelVersion === 2
+                          ? h.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                          : 'text-slate-500'
                       }`}
                     >
-                      {formatBaht(h.netProfit)}
+                      {h.profitModelVersion === 2 ? formatBaht(h.netProfit) : 'สูตรเดิม'}
                     </td>
-                    <td className="px-3 py-2 text-right">{h.netMargin.toFixed(1)}%</td>
+                    <td className="px-3 py-2 text-right text-amber-700">
+                      {h.profitModelVersion === 2 ? formatBaht(h.pendingProfitEstimate ?? 0) : '—'}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      {h.profitModelVersion === 2 ? `${h.netMargin.toFixed(1)}%` : '—'}
+                    </td>
                     <td className="px-3 py-2 text-right text-amber-600">
                       {formatBaht(Math.abs(h.discrepancyAmount) + h.pendingAmount)}
                     </td>

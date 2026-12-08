@@ -82,7 +82,7 @@ export default function App() {
       <Header />
       <Stepper steps={steps} current={current} onSelect={setCurrent} />
       <main className="mx-auto max-w-7xl px-4 py-6">
-        {current === 1 && <Step1 data={step1Data} onDone={handleStep1Done} />}
+        {current === 1 && <Step1 onDone={handleStep1Done} />}
         {current === 2 && (
           <Step2
             orders={step1Data?.orders ?? []}

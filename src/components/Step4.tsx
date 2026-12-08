@@ -18,7 +18,7 @@ export default function Step4({
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
 
-  const stats: SkuStats[] = useMemo(() => {
+  const skuSummary = useMemo(() => {
     const costs: Record<string, number> = {}
     return skuStats(orders, costs)
   }, [orders])
@@ -26,8 +26,8 @@ export default function Step4({
   const lossOrders = useMemo(
     () =>
       orders
-        .filter((o) => o.status !== 'cancelled' && o.netProfit < 0)
-        .sort((a, b) => a.netProfit - b.netProfit),
+        .filter((o) => o.status !== 'cancelled' && o.netProfit !== null && o.netProfit < 0)
+        .sort((a, b) => (a.netProfit ?? 0) - (b.netProfit ?? 0)),
     [orders],
   )
   const mismatchOrders = useMemo(
@@ -40,7 +40,7 @@ export default function Step4({
     { id: 'loss', label: '🚨 ขายแล้วขาดทุน', count: lossOrders.length, tone: 'text-rose-600' },
     { id: 'mismatch', label: '⚠️ เงินโอนไม่ตรง / โดนหักเกิน', count: mismatchOrders.length, tone: 'text-amber-600' },
     { id: 'pending', label: '⏳ ค้างโอน', count: pendingOrders.length, tone: 'text-sky-600' },
-    { id: 'sku', label: '📦 วิเคราะห์กำไรราย SKU', count: stats.length, tone: 'text-emerald-600' },
+    { id: 'sku', label: '📦 กำไรราย SKU (โอนแล้ว)', count: skuSummary.items.length, tone: 'text-emerald-600' },
     { id: 'all', label: '📋 ออเดอร์ทั้งหมด', count: orders.length, tone: 'text-slate-600' },
   ]
 
@@ -116,7 +116,10 @@ export default function Step4({
       </div>
 
       {tab === 'sku' ? (
-        <SkuTable stats={stats} />
+        <SkuTable
+          stats={skuSummary.items}
+          excludedMultiSkuOrderCount={skuSummary.excludedMultiSkuOrderCount}
+        />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="min-w-full text-xs sm:text-sm">
@@ -135,7 +138,7 @@ export default function Step4({
                   <>
                     <th className="px-3 py-2 text-right font-semibold">ค่าธรรมเนียม</th>
                     <th className="px-3 py-2 text-right font-semibold">โอนจริง</th>
-                    <th className="px-3 py-2 text-right font-semibold">กำไร/ขาดทุน</th>
+                <th className="px-3 py-2 text-right font-semibold">กำไรจริง / คาดการณ์</th>
                   </>
                 )}
                 <th className="px-3 py-2 text-center font-semibold">สถานะ</th>
@@ -147,7 +150,7 @@ export default function Step4({
                 <tr
                   key={o.orderId}
                   className={
-                    o.netProfit < 0 && o.status !== 'cancelled' ? 'bg-rose-50/50' : ''
+                    o.netProfit !== null && o.netProfit < 0 && o.status !== 'cancelled' ? 'bg-rose-50/50' : ''
                   }
                 >
                   <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-slate-700">
@@ -158,7 +161,7 @@ export default function Step4({
                   {tab === 'mismatch' ? (
                     <>
                       <td className="px-3 py-2 text-right">{formatBaht(o.expectedPayout)}</td>
-                      <td className="px-3 py-2 text-right">{formatBaht(o.actualPayout)}</td>
+                      <td className="px-3 py-2 text-right">{o.actualPayout === null ? '—' : formatBaht(o.actualPayout)}</td>
                       <td
                         className={`px-3 py-2 text-right font-bold ${
                           o.discrepancy < 0 ? 'text-rose-600' : 'text-emerald-600'
@@ -171,17 +174,23 @@ export default function Step4({
                   ) : (
                     <>
                       <td className="px-3 py-2 text-right">{formatBaht(o.totalFees)}</td>
-                      <td className="px-3 py-2 text-right">{formatBaht(o.actualPayout)}</td>
+                      <td className="px-3 py-2 text-right">{o.actualPayout === null ? '—' : formatBaht(o.actualPayout)}</td>
                       <td
                         className={`px-3 py-2 text-right font-bold ${
-                          o.netProfit < 0
+                          o.netProfit !== null && o.netProfit < 0
                             ? 'text-rose-600'
                             : o.status === 'cancelled'
                               ? 'text-slate-500'
-                              : 'text-emerald-600'
+                              : o.status === 'pending'
+                                ? 'text-amber-700'
+                                : 'text-emerald-600'
                         }`}
                       >
-                        {formatBaht(o.netProfit)}
+                        {o.status === 'pending'
+                          ? `คาดการณ์ ${formatBaht(o.estimatedProfit ?? 0)}`
+                          : o.netProfit === null
+                            ? '—'
+                            : formatBaht(o.netProfit)}
                       </td>
                     </>
                   )}
@@ -266,15 +275,30 @@ function StatusBadge({ status }: { status: ReconciledOrder['status'] }) {
   )
 }
 
-function SkuTable({ stats }: { stats: SkuStats[] }) {
+function SkuTable({
+  stats,
+  excludedMultiSkuOrderCount,
+}: {
+  stats: SkuStats[]
+  excludedMultiSkuOrderCount: number
+}) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-      <table className="min-w-full text-xs sm:text-sm">
+    <div className="space-y-3">
+      <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+          รายงานนี้รวมเฉพาะออเดอร์ที่มี SKU เดียวและโอนแล้ว ไม่กระจายยอดโอน/ค่าธรรมเนียมระดับออเดอร์ไปยังสินค้าแต่ละ SKU
+        {excludedMultiSkuOrderCount > 0 && (
+          <span className="mt-1 block font-semibold">
+            ไม่รวม {excludedMultiSkuOrderCount.toLocaleString('th-TH')} ออเดอร์ที่โอนแล้วและมีหลาย SKU — ตรวจยอดกำไรได้ในระดับออเดอร์แทน
+          </span>
+        )}
+      </div>
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table className="min-w-full text-xs sm:text-sm">
         <thead className="bg-slate-50 text-left text-slate-600">
           <tr>
             <th className="px-3 py-2 font-semibold">SKU</th>
             <th className="px-3 py-2 text-right font-semibold">จำนวน (ชิ้น)</th>
-            <th className="px-3 py-2 text-right font-semibold">รายได้รวม</th>
+            <th className="px-3 py-2 text-right font-semibold">รายได้จากออเดอร์ที่โอนแล้ว</th>
             <th className="px-3 py-2 text-right font-semibold">ค่าธรรมเนียม</th>
             <th className="px-3 py-2 text-right font-semibold">ต้นทุนรวม</th>
             <th className="px-3 py-2 text-right font-semibold">กำไรสุทธิ</th>
@@ -319,7 +343,8 @@ function SkuTable({ stats }: { stats: SkuStats[] }) {
             </tr>
           )}
         </tbody>
-      </table>
+        </table>
+      </div>
     </div>
   )
 }

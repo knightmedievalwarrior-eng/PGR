@@ -1,5 +1,5 @@
 import type { CleanIncomeRow, CleanOrderRow, FieldMapping, MappedField, ParsedFile, RawRow } from './types'
-import { cleanCurrency, normalizeId } from './parse'
+import { normalizeId } from './parse'
 
 export interface FieldDef {
   field: MappedField
@@ -25,7 +25,7 @@ export const ORDER_FIELDS: FieldDef[] = [
     field: 'productName',
     label: 'ชื่อสินค้า',
     hint: 'ทางเลือก',
-    keywords: ['product name', 'ชื่อสินค้า', 'รายละเอียดสินค้า', 'product', 'ชื่อสินค้า (ภาษาไทย)'],
+    keywords: ['product name', 'ชื่อสินค้า', 'รายละเอียดสินค้า', 'ชื่อสินค้า (ภาษาไทย)'],
   },
   {
     field: 'quantity',
@@ -122,7 +122,77 @@ export function isCompletedStatus(status: string): boolean {
 export interface CleanResult {
   orders: CleanOrderRow[]
   incomes: CleanIncomeRow[]
+  totalRows: number
+  acceptedRows: number
   skippedRows: number
+  invalidRows: number
+  rowIssues: Array<{ rowNumber: number; issues: string[] }>
+}
+
+export interface MappingValidation {
+  valid: boolean
+  issues: string[]
+}
+
+export function validateMapping(
+  fields: FieldDef[],
+  mapping: FieldMapping[],
+  headers: string[],
+): MappingValidation {
+  const issues: string[] = []
+  const selectedByField = new Map(mapping.map((item) => [item.field, item.column]))
+
+  for (const field of fields) {
+    if (field.hint === 'จำเป็น' && !selectedByField.get(field.field)) {
+      issues.push(`ต้องจับคู่คอลัมน์: ${field.label}`)
+    }
+  }
+
+  const selectedColumns = new Map<string, string[]>()
+  for (const item of mapping) {
+    if (!item.column) continue
+    const field = fields.find((candidate) => candidate.field === item.field)
+    if (!headers.includes(item.column)) {
+      issues.push(`คอลัมน์ของ ${field?.label ?? item.field} ไม่อยู่ในไฟล์นี้แล้ว`)
+    }
+    const labels = selectedColumns.get(item.column) ?? []
+    labels.push(field?.label ?? item.field)
+    selectedColumns.set(item.column, labels)
+  }
+
+  for (const [column, labels] of selectedColumns) {
+    if (labels.length > 1) {
+      issues.push(`คอลัมน์ “${column}” ถูกใช้ซ้ำกับ ${labels.join(' และ ')}`)
+    }
+  }
+
+  return { valid: issues.length === 0, issues }
+}
+
+function parseNumericValue(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  let text = String(value).trim()
+  if (!text) return null
+
+  let negative = false
+  if (/^\(.*\)$/.test(text)) {
+    negative = true
+    text = text.slice(1, -1)
+  }
+  if (/^-/.test(text)) negative = true
+  text = text.replace(/[฿$€\s]/g, '')
+  if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)$/.test(text)) return null
+
+  const parsed = Number(text.replace(/,/g, ''))
+  if (!Number.isFinite(parsed)) return null
+  return negative ? -Math.abs(parsed) : parsed
+}
+
+function parseOptionalFee(value: unknown): number | null {
+  const text = String(value ?? '').trim()
+  if (!text || /^[-–—]$/.test(text)) return 0
+  return parseNumericValue(value)
 }
 
 export function cleanAndBuild(
@@ -133,34 +203,80 @@ export function cleanAndBuild(
   const orders: CleanOrderRow[] = []
   const incomes: CleanIncomeRow[] = []
   let skippedRows = 0
+  let invalidRows = 0
+  const rowIssues: Array<{ rowNumber: number; issues: string[] }> = []
 
   parsed.rows.forEach((row, rowIndex) => {
     const orderId = normalizeId(getVal(row, mapping, 'orderId'))
     if (!orderId) {
       skippedRows++
+      rowIssues.push({ rowNumber: rowIndex + 1, issues: ['ไม่มีรหัสคำสั่งซื้อ'] })
       return
     }
     if (kind === 'order') {
+      const skuValue = String(getVal(row, mapping, 'sku') ?? '').trim()
+      const statusValue = String(getVal(row, mapping, 'orderStatus') ?? '').trim()
+      const quantityValue = parseNumericValue(getVal(row, mapping, 'quantity'))
+      const productPriceValue = parseNumericValue(getVal(row, mapping, 'productPrice'))
+      const commissionRaw = getVal(row, mapping, 'commissionFee')
+      const paymentRaw = getVal(row, mapping, 'paymentFee')
+      const serviceRaw = getVal(row, mapping, 'serviceFee')
+      const commissionValue = parseOptionalFee(commissionRaw)
+      const paymentValue = parseOptionalFee(paymentRaw)
+      const serviceValue = parseOptionalFee(serviceRaw)
+      const issues: string[] = []
+
+      if (!skuValue) issues.push('ไม่มี SKU')
+      if (quantityValue === null || quantityValue <= 0 || !Number.isInteger(quantityValue)) {
+        issues.push('จำนวนว่าง ไม่ใช่จำนวนเต็มบวก หรือไม่ใช่ตัวเลข')
+      }
+      if (!statusValue) issues.push('ไม่มีสถานะคำสั่งซื้อ')
+      if (productPriceValue === null) issues.push('ราคาขายว่างหรือไม่ใช่ตัวเลข')
+      if (commissionValue === null) issues.push('ค่าคอมมิชชั่นไม่ใช่ตัวเลข')
+      if (paymentValue === null) issues.push('ค่าธรรมเนียมชำระเงินไม่ใช่ตัวเลข')
+      if (serviceValue === null) issues.push('ค่าบริการ/คูปองไม่ใช่ตัวเลข')
+
+      if (issues.length > 0) {
+        invalidRows++
+        rowIssues.push({ rowNumber: rowIndex + 1, issues })
+        return
+      }
+
       orders.push({
         rowIndex,
         orderId,
-        sku: String(getVal(row, mapping, 'sku') ?? '').trim() || '(ไม่ระบุ SKU)',
+        sku: skuValue,
         productName: String(getVal(row, mapping, 'productName') ?? '').trim() || '-',
-        quantity: Math.max(0, Math.round(cleanCurrency(getVal(row, mapping, 'quantity')))),
-        orderStatus: String(getVal(row, mapping, 'orderStatus') ?? '').trim(),
-        productPrice: cleanCurrency(getVal(row, mapping, 'productPrice')),
-        commissionFee: Math.abs(cleanCurrency(getVal(row, mapping, 'commissionFee'))),
-        paymentFee: Math.abs(cleanCurrency(getVal(row, mapping, 'paymentFee'))),
-        serviceFee: Math.abs(cleanCurrency(getVal(row, mapping, 'serviceFee'))),
+        quantity: Math.round(quantityValue!),
+        orderStatus: statusValue,
+        productPrice: productPriceValue!,
+        commissionFee: Math.abs(commissionValue!),
+        paymentFee: Math.abs(paymentValue!),
+        serviceFee: Math.abs(serviceValue!),
       })
     } else {
+      const payoutValue = parseNumericValue(getVal(row, mapping, 'netPayout'))
+      if (payoutValue === null) {
+        invalidRows++
+        rowIssues.push({ rowNumber: rowIndex + 1, issues: ['ยอดเงินโอนว่างหรือไม่ใช่ตัวเลข'] })
+        return
+      }
       incomes.push({
         rowIndex,
         orderId,
-        netPayout: cleanCurrency(getVal(row, mapping, 'netPayout')),
+        netPayout: payoutValue,
       })
     }
   })
 
-  return { orders, incomes, skippedRows }
+  const acceptedRows = kind === 'order' ? orders.length : incomes.length
+  return {
+    orders,
+    incomes,
+    totalRows: parsed.rows.length,
+    acceptedRows,
+    skippedRows,
+    invalidRows,
+    rowIssues,
+  }
 }

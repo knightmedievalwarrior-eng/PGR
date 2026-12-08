@@ -55,6 +55,7 @@ export interface ReconciledOrder {
   orderId: string
   status: ReconcileStatus
   sku: string
+  skus: string[]
   productName: string
   quantity: number
   productPrice: number
@@ -63,13 +64,14 @@ export interface ReconciledOrder {
   serviceFee: number
   totalFees: number
   grossRevenue: number
-  actualPayout: number
+  actualPayout: number | null
   expectedPayout: number
   discrepancy: number
   unitCost: number
   packingCost: number
   totalCost: number
-  netProfit: number
+  netProfit: number | null
+  estimatedProfit: number | null
   reviewed: boolean
 }
 
@@ -80,10 +82,12 @@ export interface Kpis {
   totalServiceFee: number
   totalFees: number
   actualPayout: number
+  realizedGrossSales: number
   totalCogs: number
   totalPacking: number
   netProfit: number
   netMargin: number
+  pendingProfitEstimate: number
   discrepancyAmount: number
   pendingAmount: number
   matchedCount: number
@@ -105,6 +109,11 @@ export interface SkuStats {
   orderCount: number
 }
 
+export interface SkuStatsSummary {
+  items: SkuStats[]
+  excludedMultiSkuOrderCount: number
+}
+
 export interface PeriodSnapshot {
   id: string
   name: string
@@ -115,6 +124,8 @@ export interface PeriodSnapshot {
   totalCost: number
   netProfit: number
   netMargin: number
+  pendingProfitEstimate?: number
+  profitModelVersion?: number
   discrepancyAmount: number
   pendingAmount: number
   orderCount: number

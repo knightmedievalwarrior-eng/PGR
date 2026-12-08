@@ -24,8 +24,8 @@ export default function Step3({
   const topLosses = useMemo(
     () =>
       orders
-        .filter((o) => o.netProfit < 0 && o.status !== 'cancelled')
-        .sort((a, b) => a.netProfit - b.netProfit)
+        .filter((o) => o.netProfit !== null && o.netProfit < 0 && o.status !== 'cancelled')
+        .sort((a, b) => (a.netProfit ?? 0) - (b.netProfit ?? 0))
         .slice(0, 5),
     [orders],
   )
@@ -54,18 +54,25 @@ export default function Step3({
         />
         <KpiCard
           icon={<Package size={18} />}
-          label="ต้นทุนสินค้า & ค่าแพ็กรวม"
+          label="ต้นทุนสินค้า & ค่าแพ็ก (ทุกออเดอร์)"
           value={`${formatBaht(kpis.totalCogs + kpis.totalPacking)} ฿`}
-          sub={`สินค้า ${formatBaht(kpis.totalCogs)} · แพ็ก ${formatBaht(kpis.totalPacking)}`}
+          sub={`สินค้า ${formatBaht(kpis.totalCogs)} · แพ็ก ${formatBaht(kpis.totalPacking)} · รวมออเดอร์รอโอน`}
           tone="slate"
         />
         <KpiCard
           icon={<TrendingUp size={18} />}
-          label="กำไรสุทธิจริง (True Net Profit)"
+          label="กำไรสุทธิที่รับรู้แล้ว"
           value={`${formatBaht(kpis.netProfit)} ฿`}
-          sub={`อัตรากำไรขั้นสุทธิ ${kpis.netMargin.toFixed(2)}%`}
+          sub={`Margin ${kpis.netMargin.toFixed(2)}% ของยอดขายที่มีรายการโอนแล้ว`}
           tone={kpis.netProfit >= 0 ? 'emerald' : 'rose'}
           highlight
+        />
+        <KpiCard
+          icon={<Timer size={18} />}
+          label="กำไรคาดการณ์จากออเดอร์รอโอน"
+          value={`${formatBaht(kpis.pendingProfitEstimate)} ฿`}
+          sub={`จาก ${kpis.pendingCount.toLocaleString('th-TH')} ออเดอร์ · ยังไม่ใช่กำไรที่รับเงินจริง`}
+          tone="amber"
         />
         <KpiCard
           icon={<AlertOctagon size={18} />}
@@ -108,8 +115,14 @@ export default function Step3({
         <p className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
           สูตรคำนวณกำไรต่อออเดอร์:{' '}
           <span className="font-semibold text-slate-800">
-            กำไรสุทธิ = ยอดเงินโอนจริง − (ต้นทุนต่อชิ้น × จำนวน) − ค่าแพ็ก
+            สำหรับออเดอร์ปกติ กำไรที่รับรู้ = ยอดโอนจริง − ต้นทุนสินค้า − ค่าแพ็ก
           </span>
+        </p>
+        <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          ออเดอร์ที่ยังไม่มีรายการโอนจะแสดงกำไรคาดการณ์จากยอดที่คาดว่าจะได้รับแยกต่างหาก และไม่นับเป็นกำไร/ขาดทุนจริง
+        </p>
+        <p className="mt-2 text-xs text-slate-500">
+          หมายเหตุ: การคิดกำไรกรณียกเลิก/คืนเงินยังใช้กติกาแยกและต้องตรวจสอบกับรายงานจริงของแต่ละแพลตฟอร์ม
         </p>
       </section>
 
@@ -133,7 +146,7 @@ export default function Step3({
                     <td className="px-3 py-2 font-mono text-xs text-slate-700">{o.orderId}</td>
                     <td className="px-3 py-2 text-slate-600">{o.sku}</td>
                     <td className="px-3 py-2 text-right font-bold text-rose-600">
-                      −{formatBaht(Math.abs(o.netProfit))}
+                      −{formatBaht(Math.abs(o.netProfit ?? 0))}
                     </td>
                   </tr>
                 ))}

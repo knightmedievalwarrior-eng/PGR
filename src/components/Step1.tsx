@@ -1,7 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { FileSpreadsheet, Sparkles, AlertTriangle } from 'lucide-react'
 import { Dropzone } from './Dropzone'
-import { ORDER_FIELDS, INCOME_FIELDS, autoMap, cleanAndBuild } from '../lib/mapper'
+import {
+  ORDER_FIELDS,
+  INCOME_FIELDS,
+  autoMap,
+  cleanAndBuild,
+  validateMapping,
+  type CleanResult,
+  type FieldDef,
+} from '../lib/mapper'
 import { parseFile } from '../lib/parse'
 import { generateMockData, mockToCsv } from '../lib/mock'
 import type { FieldMapping, ParsedFile } from '../lib/types'
@@ -16,10 +24,8 @@ export interface Step1Output {
 }
 
 export default function Step1({
-  data,
   onDone,
 }: {
-  data: Step1Output | null
   onDone: (d: Step1Output) => void
 }) {
   const [orderFile, setOrderFile] = useState<ParsedFile | null>(null)
@@ -29,11 +35,21 @@ export default function Step1({
   const [parsing, setParsing] = useState(false)
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [acknowledgeSkippedRows, setAcknowledgeSkippedRows] = useState(false)
 
   async function handleFile(f: File, kind: 'order' | 'income') {
     setError(null)
     setParsing(true)
     setProgress(0)
+    // Clear the previous file first so a failed replacement cannot be used by mistake.
+    if (kind === 'order') {
+      setOrderFile(null)
+      setOrderMapping([])
+    } else {
+      setIncomeFile(null)
+      setIncomeMapping([])
+    }
+    setAcknowledgeSkippedRows(false)
     try {
       const parsed = await parseFile(f, setProgress)
       if (parsed.rows.length === 0) {
@@ -52,6 +68,7 @@ export default function Step1({
         setIncomeFile(parsed)
         setIncomeMapping(mapping)
       }
+      setAcknowledgeSkippedRows(false)
     } catch {
       setError('ไม่สามารถอ่านไฟล์ได้ — รองรับเฉพาะ .xlsx และ .csv เท่านั้น')
     }
@@ -68,34 +85,49 @@ export default function Step1({
     handleFile(of, 'order').then(() => handleFile(inf, 'income'))
   }
 
-  const canProceed =
-    orderFile !== null &&
-    orderMapping.some((m) => m.field === 'orderId' && m.column) &&
-    !parsing
+  const orderMappingValidation = orderFile
+    ? validateMapping(ORDER_FIELDS, orderMapping, orderFile.headers)
+    : null
+  const incomeMappingValidation = incomeFile
+    ? validateMapping(INCOME_FIELDS, incomeMapping, incomeFile.headers)
+    : null
+  const orderResult = useMemo(
+    () => orderFile && orderMappingValidation?.valid
+      ? cleanAndBuild(orderFile, orderMapping, 'order')
+      : null,
+    [orderFile, orderMapping, orderMappingValidation?.valid],
+  )
+  const incomeResult = useMemo(
+    () => incomeFile && incomeMappingValidation?.valid
+      ? cleanAndBuild(incomeFile, incomeMapping, 'income')
+      : null,
+    [incomeFile, incomeMapping, incomeMappingValidation?.valid],
+  )
+  const hasRejectedRows = Boolean(
+    (orderResult && orderResult.skippedRows + orderResult.invalidRows > 0) ||
+    (incomeResult && incomeResult.skippedRows + incomeResult.invalidRows > 0),
+  )
+  const canProceed = Boolean(
+    orderFile &&
+    orderMappingValidation?.valid &&
+    orderResult &&
+    orderResult.acceptedRows > 0 &&
+    (!incomeFile || (incomeMappingValidation?.valid && incomeResult && incomeResult.acceptedRows > 0)) &&
+    (!hasRejectedRows || acknowledgeSkippedRows) &&
+    !parsing,
+  )
 
   function proceed() {
-    if (!orderFile || !canProceed) return
-    const orderRes = cleanAndBuild(orderFile, orderMapping, 'order')
-    const incomeRes = incomeFile ? cleanAndBuild(incomeFile, incomeMapping, 'income') : {
-      orders: [],
-      incomes: [],
-      skippedRows: 0,
-    }
+    if (!orderFile || !canProceed || !orderResult) return
     onDone({
-      orders: orderRes.orders,
-      incomes: incomeRes.incomes,
+      orders: orderResult.orders,
+      incomes: incomeResult?.incomes ?? [],
       hasIncomeFile: incomeFile !== null,
       orderFileName: orderFile.fileName,
       incomeFileName: incomeFile?.fileName ?? '',
       platform: orderFile.detectedPlatform,
     })
   }
-
-  useEffect(() => {
-    if (data && !orderFile) {
-      // restored state — nothing to do, parent holds results
-    }
-  }, [data, orderFile])
 
   const previewRows = orderFile ? orderFile.rows.slice(0, 5) : []
 
@@ -133,6 +165,7 @@ export default function Step1({
             onClear={() => {
               setOrderFile(null)
               setOrderMapping([])
+              setAcknowledgeSkippedRows(false)
             }}
             disabled={parsing}
           />
@@ -145,6 +178,7 @@ export default function Step1({
             onClear={() => {
               setIncomeFile(null)
               setIncomeMapping([])
+              setAcknowledgeSkippedRows(false)
             }}
             disabled={parsing}
           />
@@ -188,11 +222,17 @@ export default function Step1({
             headers={orderFile.headers}
             mapping={orderMapping}
             fields={ORDER_FIELDS}
-            onChange={(field, col) =>
+            onChange={(field, col) => {
+              setAcknowledgeSkippedRows(false)
               setOrderMapping((prev) =>
                 prev.map((m) => (m.field === field ? { ...m, column: col } : m)),
               )
-            }
+            }}
+          />
+          <MappingReadiness
+            title="ไฟล์คำสั่งซื้อ"
+            validation={orderMappingValidation}
+            result={orderResult}
           />
           {previewRows.length > 0 && (
             <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200">
@@ -239,13 +279,39 @@ export default function Step1({
             headers={incomeFile.headers}
             mapping={incomeMapping}
             fields={INCOME_FIELDS}
-            onChange={(field, col) =>
+            onChange={(field, col) => {
+              setAcknowledgeSkippedRows(false)
               setIncomeMapping((prev) =>
                 prev.map((m) => (m.field === field ? { ...m, column: col } : m)),
               )
-            }
+            }}
+          />
+          <MappingReadiness
+            title="ไฟล์ยอดโอน"
+            validation={incomeMappingValidation}
+            result={incomeResult}
           />
         </section>
+      )}
+
+      {orderFile && !incomeFile && (
+        <div className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-800">
+          ยังไม่ได้เลือกไฟล์ยอดโอน ระบบจะคำนวณเฉพาะกำไรคาดการณ์และจัดออเดอร์เป็นรอโอน
+        </div>
+      )}
+
+      {hasRejectedRows && (
+        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <input
+            type="checkbox"
+            checked={acknowledgeSkippedRows}
+            onChange={(e) => setAcknowledgeSkippedRows(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-amber-600"
+          />
+          <span>
+            ฉันตรวจสอบสรุปแล้ว และยอมรับว่าแถวที่ข้ามหรือข้อมูลไม่ครบจะไม่ถูกรวมในการคำนวณ
+          </span>
+        </label>
       )}
 
       {orderFile && (
@@ -260,6 +326,21 @@ export default function Step1({
           </button>
         </div>
       )}
+      {orderFile && !canProceed && !parsing && (
+        <p className="text-right text-xs text-rose-700">
+          {orderMappingValidation && !orderMappingValidation.valid
+            ? 'จับคู่คอลัมน์คำสั่งซื้อที่จำเป็นให้ครบก่อน'
+            : !orderResult || orderResult.acceptedRows === 0
+              ? 'ไม่พบแถวคำสั่งซื้อที่ใช้คำนวณได้ — ตรวจไฟล์หรือการจับคู่'
+              : incomeFile && incomeMappingValidation && !incomeMappingValidation.valid
+                ? 'จับคู่คอลัมน์ที่จำเป็นของไฟล์ยอดโอนให้ครบ หรือเอาไฟล์นี้ออก'
+                : incomeFile && incomeResult?.acceptedRows === 0
+                  ? 'ไม่พบแถว payout ที่ใช้ได้ — แก้ไฟล์หรือเอาไฟล์ยอดโอนออก'
+                  : hasRejectedRows && !acknowledgeSkippedRows
+                    ? 'ตรวจสรุปแถวและยืนยันก่อนดำเนินการต่อ'
+                    : 'ตรวจสอบข้อมูลก่อนดำเนินการต่อ'}
+        </p>
+      )}
     </div>
   )
 }
@@ -272,7 +353,7 @@ function MappingTable({
 }: {
   headers: string[]
   mapping: FieldMapping[]
-  fields: typeof ORDER_FIELDS
+  fields: FieldDef[]
   onChange: (field: FieldMapping['field'], col: string | null) => void
 }) {
   return (
@@ -330,6 +411,87 @@ function MappingTable({
           })}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+function MappingReadiness({
+  title,
+  validation,
+  result,
+}: {
+  title: string
+  validation: ReturnType<typeof validateMapping> | null
+  result: CleanResult | null
+}) {
+  return (
+    <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+      {!validation?.valid ? (
+        <div role="alert" className="text-rose-800">
+          <p className="font-semibold">{title}: ยังไม่พร้อมคำนวณ</p>
+          <ul className="mt-1 list-inside list-disc text-xs">
+            {(validation?.issues ?? ['ยังไม่มีผลตรวจสอบคอลัมน์']).map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+        </div>
+      ) : !result ? (
+        <p className="text-xs text-slate-600">จับคู่คอลัมน์ครบแล้ว กำลังตรวจข้อมูลแถว…</p>
+      ) : (
+        <>
+          <p className={`font-semibold ${result.acceptedRows > 0 ? 'text-emerald-800' : 'text-rose-800'}`}>
+            {title}: {result.acceptedRows > 0 ? 'ตรวจข้อมูลแล้ว' : 'ไม่มีแถวที่พร้อมใช้'}
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+            <SummaryCount label="แถวทั้งหมด" value={result.totalRows} />
+            <SummaryCount label="ใช้ได้" value={result.acceptedRows} tone="good" />
+            <SummaryCount label="ข้าม: ไม่มี Order ID" value={result.skippedRows} tone={result.skippedRows ? 'warn' : 'neutral'} />
+            <SummaryCount label="ไม่ผ่าน: ค่าจำเป็นผิดรูปแบบ" value={result.invalidRows} tone={result.invalidRows ? 'bad' : 'neutral'} />
+          </div>
+          {result.rowIssues.length > 0 && (
+            <details className="mt-3 text-xs text-slate-700">
+              <summary className="cursor-pointer font-semibold">
+                ดูตัวอย่างแถวที่ไม่ถูกนำเข้า ({Math.min(5, result.rowIssues.length)} จาก {result.rowIssues.length})
+              </summary>
+              <ul className="mt-2 space-y-1 pl-4">
+                {result.rowIssues.slice(0, 5).map((item) => (
+                  <li key={item.rowNumber}>
+                    แถวข้อมูล {item.rowNumber}: {item.issues.join(' · ')}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {result.acceptedRows === 0 && (
+            <p className="mt-2 text-xs text-rose-700">
+              แก้การจับคู่หรือเลือกไฟล์ที่มีข้อมูลใช้ได้ก่อนคำนวณ
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function SummaryCount({
+  label,
+  value,
+  tone = 'neutral',
+}: {
+  label: string
+  value: number
+  tone?: 'neutral' | 'good' | 'warn' | 'bad'
+}) {
+  const color = {
+    neutral: 'text-slate-800',
+    good: 'text-emerald-700',
+    warn: 'text-amber-700',
+    bad: 'text-rose-700',
+  }[tone]
+  return (
+    <div className="rounded-md bg-white px-2.5 py-2">
+      <div className={`text-lg font-bold ${color}`}>{value.toLocaleString('th-TH')}</div>
+      <div className="text-slate-500">{label}</div>
     </div>
   )
 }
