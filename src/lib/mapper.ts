@@ -1,4 +1,13 @@
-import type { CleanIncomeRow, CleanOrderRow, FieldMapping, MappedField, ParsedFile, RawRow } from './types'
+import type {
+  CleanIncomeRow,
+  CleanOrderRow,
+  FieldMapping,
+  MapConfidence,
+  MappedField,
+  ParsedFile,
+  RawRow,
+  SourceRef,
+} from './types'
 import { normalizeId } from './parse'
 
 export interface FieldDef {
@@ -80,24 +89,34 @@ export const INCOME_FIELDS: FieldDef[] = [
   },
 ]
 
-export function autoMap(headers: string[], fields: FieldDef[]): FieldMapping[] {
+export interface AutoMapResult {
+  mapping: FieldMapping[]
+  lowConfidenceFields: MappedField[]
+}
+
+export function autoMap(headers: string[], fields: FieldDef[]): AutoMapResult {
   const used = new Set<string>()
-  return fields.map((fd) => {
-    let best: { col: string | null; score: number } = { col: null, score: 0 }
+  const lowConfidenceFields: MappedField[] = []
+  const mapping = fields.map((fd) => {
+    let best: { col: string | null; score: number; kw: string } = { col: null, score: 0, kw: '' }
     for (const h of headers) {
       if (used.has(h)) continue
       const hl = h.toLowerCase().trim()
       for (const kw of fd.keywords) {
         if (hl === kw) {
-          if (best.score < 100) best = { col: h, score: 100 }
+          if (best.score < 100) best = { col: h, score: 100, kw }
         } else if (hl.includes(kw)) {
-          if (best.score < 70) best = { col: h, score: 70 }
+          if (best.score < 70) best = { col: h, score: 70, kw }
         }
       }
     }
     if (best.col) used.add(best.col)
-    return { field: fd.field, column: best.col }
+    const confidence: MapConfidence =
+      best.score >= 100 ? 'high' : best.score >= 70 ? 'medium' : 'none'
+    if (best.col && confidence !== 'high') lowConfidenceFields.push(fd.field)
+    return { field: fd.field, column: best.col, confidence, matchedKeyword: best.kw || undefined }
   })
+  return { mapping, lowConfidenceFields }
 }
 
 function getVal(row: RawRow, mapping: FieldMapping[], field: MappedField): unknown {
@@ -127,6 +146,10 @@ export interface CleanResult {
   skippedRows: number
   invalidRows: number
   rowIssues: Array<{ rowNumber: number; issues: string[] }>
+  duplicateOrderIds: string[]
+  totalSales: number
+  totalPayout: number
+  uniqueOrderIds: number
 }
 
 export interface MappingValidation {
@@ -205,12 +228,19 @@ export function cleanAndBuild(
   let skippedRows = 0
   let invalidRows = 0
   const rowIssues: Array<{ rowNumber: number; issues: string[] }> = []
+  // Excel data rows start after the header; keep absolute sheet row numbers for evidence
+  const rowOffset = parsed.scan.headerRowNumber
 
   parsed.rows.forEach((row, rowIndex) => {
+    const sourceRef: SourceRef = {
+      fileName: parsed.fileName,
+      sheetName: parsed.sheetName,
+      rowNumber: rowOffset + rowIndex,
+    }
     const orderId = normalizeId(getVal(row, mapping, 'orderId'))
     if (!orderId) {
       skippedRows++
-      rowIssues.push({ rowNumber: rowIndex + 1, issues: ['ไม่มีรหัสคำสั่งซื้อ'] })
+      rowIssues.push({ rowNumber: sourceRef.rowNumber, issues: ['ไม่มีรหัสคำสั่งซื้อ'] })
       return
     }
     if (kind === 'order') {
@@ -238,7 +268,7 @@ export function cleanAndBuild(
 
       if (issues.length > 0) {
         invalidRows++
-        rowIssues.push({ rowNumber: rowIndex + 1, issues })
+        rowIssues.push({ rowNumber: sourceRef.rowNumber, issues })
         return
       }
 
@@ -253,21 +283,40 @@ export function cleanAndBuild(
         commissionFee: Math.abs(commissionValue!),
         paymentFee: Math.abs(paymentValue!),
         serviceFee: Math.abs(serviceValue!),
+        sourceRef,
+        parseWarnings: [],
       })
     } else {
       const payoutValue = parseNumericValue(getVal(row, mapping, 'netPayout'))
       if (payoutValue === null) {
         invalidRows++
-        rowIssues.push({ rowNumber: rowIndex + 1, issues: ['ยอดเงินโอนว่างหรือไม่ใช่ตัวเลข'] })
+        rowIssues.push({ rowNumber: sourceRef.rowNumber, issues: ['ยอดเงินโอนว่างหรือไม่ใช่ตัวเลข'] })
         return
       }
       incomes.push({
         rowIndex,
         orderId,
         netPayout: payoutValue,
+        sourceRef,
+        parseWarnings: [],
       })
     }
   })
+
+  // Duplicate Order ID detection within the same file
+  const idCounts = new Map<string, number>()
+  if (kind === 'order') {
+    for (const o of orders) idCounts.set(o.orderId, (idCounts.get(o.orderId) ?? 0) + 1)
+  } else {
+    for (const i of incomes) idCounts.set(i.orderId, (idCounts.get(i.orderId) ?? 0) + 1)
+  }
+  const duplicateOrderIds = [...idCounts.entries()]
+    .filter(([, n]) => n > 1)
+    .map(([id]) => id)
+
+  const totalSales = orders.reduce((s, o) => s + o.productPrice, 0)
+  const totalPayout = incomes.reduce((s, i) => s + i.netPayout, 0)
+  const uniqueOrderIds = idCounts.size
 
   const acceptedRows = kind === 'order' ? orders.length : incomes.length
   return {
@@ -278,5 +327,9 @@ export function cleanAndBuild(
     skippedRows,
     invalidRows,
     rowIssues,
+    duplicateOrderIds,
+    totalSales,
+    totalPayout,
+    uniqueOrderIds,
   }
 }

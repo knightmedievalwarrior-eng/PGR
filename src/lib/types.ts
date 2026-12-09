@@ -10,13 +10,25 @@ export type MappedField =
   | 'serviceFee'
   | 'netPayout'
 
+export type MapConfidence = 'high' | 'medium' | 'low' | 'none'
+
 export interface FieldMapping {
   field: MappedField
   column: string | null
+  confidence?: MapConfidence
+  matchedKeyword?: string
 }
 
 export interface RawRow {
   [key: string]: unknown
+}
+
+export type DataCompleteness = 'complete' | 'incomplete'
+
+export interface SourceRef {
+  fileName: string
+  sheetName: string
+  rowNumber: number
 }
 
 export interface ParsedFile {
@@ -24,6 +36,23 @@ export interface ParsedFile {
   rows: RawRow[]
   fileName: string
   detectedPlatform: string
+  sheetName: string
+  sheetNames: string[]
+  scan: FileScan
+}
+
+export type ScanConfidence = 'high' | 'medium' | 'low'
+
+export interface FileScan {
+  sheetCount: number
+  rowsPerSheet: Record<string, number>
+  headerRowNumber: number
+  headerConfidence: ScanConfidence
+  emptySkippedRows: number
+  dataRowCount: number
+  duplicateColumns: string[]
+  suspiciousColumns: Array<{ column: string; issues: string[] }>
+  warnings: string[]
 }
 
 export interface CleanOrderRow {
@@ -37,12 +66,16 @@ export interface CleanOrderRow {
   commissionFee: number
   paymentFee: number
   serviceFee: number
+  sourceRef: SourceRef
+  parseWarnings: string[]
 }
 
 export interface CleanIncomeRow {
   rowIndex: number
   orderId: string
   netPayout: number
+  sourceRef: SourceRef
+  parseWarnings: string[]
 }
 
 export type ReconcileStatus =
@@ -51,13 +84,35 @@ export type ReconcileStatus =
   | 'pending'
   | 'cancelled'
 
+export type DifferenceType =
+  | 'matched'
+  | 'missing_payout'
+  | 'missing_order'
+  | 'duplicate_order'
+  | 'duplicate_payout'
+  | 'fee_difference'
+  | 'refund_or_return'
+  | 'cancelled_with_payout'
+  | 'pending_settlement'
+  | 'invalid_source_row'
+  | 'unknown_difference'
+
+export type EvidenceConfidence = 'proven' | 'unproven'
+
+export interface ReviewState {
+  reviewed: boolean
+  note: string
+}
+
 export interface ReconciledOrder {
   orderId: string
   status: ReconcileStatus
+  differenceType: DifferenceType
   sku: string
   skus: string[]
   productName: string
   quantity: number
+  orderStatus: string
   productPrice: number
   commissionFee: number
   paymentFee: number
@@ -72,7 +127,17 @@ export interface ReconciledOrder {
   totalCost: number
   netProfit: number | null
   estimatedProfit: number | null
-  reviewed: boolean
+  dataCompleteness: DataCompleteness
+  sourceRefs: SourceRef[]
+  matchedIncomeRows: SourceRef[]
+  unmatchedIncomeRows: SourceRef[]
+  evidence: EvidenceNote[]
+  reviewState: ReviewState
+}
+
+export interface EvidenceNote {
+  label: string
+  detail: string
 }
 
 export interface Kpis {
@@ -95,6 +160,16 @@ export interface Kpis {
   pendingCount: number
   cancelledCount: number
   lossCount: number
+  // Profit split by cost data completeness (missing cost must never count as realized profit)
+  realizedProfitCompleteCost: number
+  realizedProfitMissingCost: number
+  missingCostOrderCount: number
+  missingCostSkuCount: number
+  reviewedCount: number
+  duplicateOrderCount: number
+  duplicatePayoutCount: number
+  invalidRowCount: number
+  unmatchedOrderCount: number
 }
 
 export interface SkuStats {
@@ -107,11 +182,15 @@ export interface SkuStats {
   marginPct: number
   unitCost: number
   orderCount: number
+  hasCost: boolean
 }
+
+export type SkuAllocation = 'none' | 'byPrice' | 'byQuantity'
 
 export interface SkuStatsSummary {
   items: SkuStats[]
   excludedMultiSkuOrderCount: number
+  allocation: SkuAllocation
 }
 
 export interface PeriodSnapshot {
@@ -129,6 +208,7 @@ export interface PeriodSnapshot {
   discrepancyAmount: number
   pendingAmount: number
   orderCount: number
+  completeness?: DataCompleteness
 }
 
 export interface SkuCostEntry {
@@ -139,3 +219,13 @@ export interface SkuVault {
   costs: Record<string, SkuCostEntry>
   packingCost: number
 }
+
+export interface AppBackup {
+  version: number
+  exportedAt: string
+  vault: SkuVault
+  reviews: Record<string, ReviewState>
+  history: PeriodSnapshot[]
+}
+
+export const FORMULA_VERSION = 'reconcile-v3'

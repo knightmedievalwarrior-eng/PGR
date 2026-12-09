@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react'
-import { ShieldCheck, WifiOff } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ScanSearch } from 'lucide-react'
 
 export default function Header() {
   const [online, setOnline] = useState(navigator.onLine)
 
-  useMemo(() => {
+  useEffect(() => {
     const on = () => setOnline(true)
     const off = () => setOnline(false)
     window.addEventListener('online', on)
@@ -20,21 +20,20 @@ export default function Header() {
       <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white">
-            <ShieldCheck size={22} />
+            <ScanSearch size={22} />
           </div>
           <div>
             <h1 className="text-lg font-bold leading-tight text-slate-900">
               ProfitGuard Reconcile
             </h1>
             <p className="text-xs text-slate-500">
-              ระบบกระทบยอด &amp; คำนวณกำไรจริงสำหรับร้านค้าออนไลน์
+              เครื่องมือตรวจยอด Marketplace และค้นหารายการผิดปกติจากไฟล์รายงาน
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
-            <WifiOff size={14} className="hidden sm:block" />
-            🔒 ทำงานบนเครื่องของคุณ 100% (Offline Ready - ไม่มีการส่งข้อมูลออกนอกเครื่อง)
+            ไฟล์ของคุณถูกประมวลผลใน Browser และไม่ถูกส่งไปเซิร์ฟเวอร์
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold ring-1 ${
@@ -43,7 +42,7 @@ export default function Header() {
                 : 'bg-slate-100 text-slate-600 ring-slate-300'
             }`}
           >
-            {online ? 'ออนไลน์ (ไม่จำเป็น)' : 'โหมดออฟไลน์ — ใช้งานได้ปกติ'}
+            {online ? 'ออนไลน์' : 'ปิดเน็ต — การคำนวณยังทำงานปกติ'}
           </span>
         </div>
       </div>
