@@ -218,6 +218,31 @@ function parseOptionalFee(value: unknown): number | null {
   return parseNumericValue(value)
 }
 
+// Record values that needed lenient parsing (currency symbols, commas, parentheses)
+// so the user can see which source cells were normalized before calculation
+function buildParseWarnings(row: RawRow, mapping: FieldMapping[]): string[] {
+  const warnings: string[] = []
+  const numericFields: Array<[MappedField, string]> = [
+    ['productPrice', 'ราคาขาย'],
+    ['commissionFee', 'ค่าคอมมิชชั่น'],
+    ['paymentFee', 'ค่าธรรมเนียมชำระเงิน'],
+    ['serviceFee', 'ค่าบริการ/คูปอง'],
+  ]
+  for (const [field, label] of numericFields) {
+    const raw = getVal(row, mapping, field)
+    if (raw === null || raw === undefined) continue
+    const text = String(raw).trim()
+    if (/[฿$€,]|^\(.*\)$|\s/.test(text)) {
+      warnings.push(`${label}: อ่านค่า “${text}” แบบปรับรูปแบบก่อน`)
+    }
+  }
+  const idRaw = getVal(row, mapping, 'orderId')
+  if (idRaw !== null && idRaw !== undefined && /^0\d+$/.test(String(idRaw).trim())) {
+    warnings.push('Order ID มีศูนย์นำหน้า — ต้องอ่านเป็นข้อความ')
+  }
+  return warnings
+}
+
 export function cleanAndBuild(
   parsed: ParsedFile,
   mapping: FieldMapping[],
@@ -284,7 +309,7 @@ export function cleanAndBuild(
         paymentFee: Math.abs(paymentValue!),
         serviceFee: Math.abs(serviceValue!),
         sourceRef,
-        parseWarnings: [],
+        parseWarnings: buildParseWarnings(row, mapping),
       })
     } else {
       const payoutValue = parseNumericValue(getVal(row, mapping, 'netPayout'))

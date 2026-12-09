@@ -2,10 +2,12 @@ import type {
   CleanIncomeRow,
   CleanOrderRow,
   DifferenceType,
+  EvidenceConfidence,
   EvidenceNote,
   Kpis,
   ReconciledOrder,
   SkuAllocation,
+  SkuLineShare,
   SkuStats,
   SkuStatsSummary,
 } from './types'
@@ -40,6 +42,7 @@ export function reconcile(
 
   const orderIds = new Set<string>()
   for (const o of orders) orderIds.add(o.orderId)
+  void orderIds
 
   // Income rows with no matching order — money received for something not in the order file
   const orphanIncomes: ReconcileResult['orphanIncomes'] = []
@@ -64,7 +67,21 @@ export function reconcile(
 
   const results: ReconciledOrder[] = []
 
-  for (const [orderId, items] of grouped) {
+  for (const [orderId, allItems] of grouped) {
+    // Exact duplicate lines (same sku/qty/price/fees) are collapsed so money is not double-counted
+    const seenSig = new Set<string>()
+    const items: CleanOrderRow[] = []
+    let hasDuplicateLine = false
+    for (const item of allItems) {
+      const sig = `${item.sku}|${item.quantity}|${item.productPrice}|${item.commissionFee}|${item.paymentFee}|${item.serviceFee}`
+      if (seenSig.has(sig)) {
+        hasDuplicateLine = true
+        continue
+      }
+      seenSig.add(sig)
+      items.push(item)
+    }
+
     const qty = items.reduce((s, i) => s + i.quantity, 0)
     const productPrice = items.reduce((s, i) => s + i.productPrice, 0)
     const commissionFee = items.reduce((s, i) => s + i.commissionFee, 0)
@@ -98,6 +115,9 @@ export function reconcile(
     } else if (!hasIncomeFile || !inIncomeFile) {
       status = 'pending'
       differenceType = 'pending_settlement'
+    } else if (hasDuplicateLine) {
+      status = 'discrepancy'
+      differenceType = 'duplicate_order'
     } else {
       const diff = (actualPayout ?? 0) - expectedPayout
       if (Math.abs(diff) < EPS) {
@@ -110,10 +130,14 @@ export function reconcile(
         // Full or heavy negative payout signals refund/return flow
         status = 'discrepancy'
         differenceType = 'refund_or_return'
+      } else if (diff < 0) {
+        status = 'discrepancy'
+        // Payout is lower than price minus known fees — likely a fee not present in the order file
+        differenceType = 'fee_difference'
       } else {
         status = 'discrepancy'
-        // If payout is lower than expected after fees, treat as unexplained fee difference
-        differenceType = 'fee_difference'
+        // Payout is higher than expected — nothing in the attached files proves why
+        differenceType = 'unknown_difference'
       }
     }
 
@@ -136,7 +160,25 @@ export function reconcile(
     if (!inIncomeFile && hasIncomeFile) {
       evidence.push({
         label: 'ยังไม่พิสูจน์: ไม่พบรายการ Settlement ของออเดอร์นี้',
-        detail: 'อาจอยู่ในรอบบิลถัดไป หรือรายการโอนอยู่ในไฟล์ Settlement ที่ไม่ได้แนบมา',
+        detail: 'อาจอยู่ในรอบบิลถัดไป หรือรายการโอนอยู่ในไฟล์ Settlement ที่ไม่ได้แนบมา — ตรวจไฟล์ Settlement รอบถัดไป',
+      })
+    }
+    if (hasDuplicateLine) {
+      evidence.push({
+        label: `พบจากไฟล์: แถว Order ซ้ำกันเอง ${allItems.length - items.length} แถว`,
+        detail: 'ระบบรวมแถวที่ซ้ำทุกค่า (SKU จำนวน ราคา ค่าธรรมเนียม) เป็นแถวเดียว เพื่อไม่ให้ยอดเงินถูกนับซ้ำ — ตรวจว่าไฟล์ไม่ได้ถูกนำเข้าซ้ำ',
+      })
+    }
+    if (differenceType === 'unknown_difference') {
+      evidence.push({
+        label: 'ยังไม่พิสูจน์: ยอดโอนมากกว่าที่คำนวณได้',
+        detail: 'ไม่พบรายการในไฟล์ที่แนบมาอธิบายส่วนต่างนี้ได้ — ตรวจไฟล์ Settlement ดูรายการปรับยอด (adjustment) ของออเดอร์นี้',
+      })
+    }
+    if (differenceType === 'fee_difference') {
+      evidence.push({
+        label: 'ยังไม่พิสูจน์ที่มาของค่าธรรมเนียมส่วนที่เกิน',
+        detail: 'ยอดโอนน้อยกว่าราคาหักค่าธรรมเนียมที่อ่านได้ — ตรวจคอลัมน์ค่าธรรมเนียมอื่นในไฟล์ Settlement ของออเดอร์นี้',
       })
     }
     if (missingCost) {
@@ -145,6 +187,12 @@ export function reconcile(
         detail: `SKU: ${skus.filter((s) => costs[s] === undefined).join(', ')} — กำไรที่แสดงยังไม่นับต้นทุนส่วนนี้`,
       })
     }
+
+    // Evidence confidence: proven only when every money figure comes from an attached file row
+    const confidence: EvidenceConfidence =
+      status === 'matched' || (status === 'discrepancy' && inIncomeFile && differenceType !== 'unknown_difference' && differenceType !== 'fee_difference')
+        ? 'proven'
+        : 'unproven'
 
     // A realized profit requires a payout row AND complete cost data
     const netProfit =
@@ -162,6 +210,7 @@ export function reconcile(
       differenceType,
       sku,
       skus,
+      skuShares: buildSkuShares(items),
       productName,
       quantity: qty,
       orderStatus: statusText,
@@ -183,6 +232,7 @@ export function reconcile(
       sourceRefs: items.map((i) => i.sourceRef),
       matchedIncomeRows: inIncomeFile ? (incomeRows ?? []).map((r) => r.sourceRef) : [],
       unmatchedIncomeRows: [],
+      confidence,
       evidence,
       reviewState: { reviewed: false, note: '' },
     })
@@ -306,24 +356,41 @@ export function skuStats(
   for (const o of orders) {
     if (o.status === 'cancelled' || o.status === 'pending' || o.netProfit === null) continue
     if (o.skus.length !== 1) {
-      excludedMultiSkuOrderCount++
+      if (allocation === 'none') {
+        excludedMultiSkuOrderCount++
+        continue
+      }
+      // Split the multi-SKU order into per-SKU shares by price or quantity
+      const weightTotal =
+        allocation === 'byPrice'
+          ? sharesOf(o).reduce((sum, s) => sum + s.price, 0)
+          : sharesOf(o).reduce((sum, s) => sum + s.quantity, 0)
+      if (weightTotal <= 0) {
+        excludedMultiSkuOrderCount++
+        continue
+      }
+      for (const share of sharesOf(o)) {
+        const sku = share.sku
+        const weight =
+          allocation === 'byPrice' ? share.price / weightTotal : share.quantity / weightTotal
+        let s = map.get(sku)
+        if (!s) {
+          s = blankStats(sku, costs)
+          map.set(sku, s)
+        }
+        s.unitsSold += share.quantity
+        s.grossRevenue += share.price
+        s.totalFees += o.totalFees * weight
+        s.totalCost += o.totalCost * weight
+        s.netProfit += (o.netProfit ?? 0) * weight
+        s.orderCount += 1
+      }
       continue
     }
     const key = o.skus[0]
     let s = map.get(key)
     if (!s) {
-      s = {
-        sku: key,
-        unitsSold: 0,
-        grossRevenue: 0,
-        totalFees: 0,
-        totalCost: 0,
-        netProfit: 0,
-        marginPct: 0,
-        unitCost: costs[key] ?? 0,
-        orderCount: 0,
-        hasCost: costs[key] !== undefined,
-      }
+      s = blankStats(key, costs)
       map.set(key, s)
     }
     s.unitsSold += o.quantity
@@ -333,7 +400,6 @@ export function skuStats(
     s.netProfit += o.netProfit
     s.orderCount += 1
   }
-  void allocation
   const list = Array.from(map.values())
   for (const s of list) {
     s.marginPct = s.grossRevenue > 0 ? (s.netProfit / s.grossRevenue) * 100 : 0
@@ -343,6 +409,45 @@ export function skuStats(
     excludedMultiSkuOrderCount,
     allocation,
   }
+}
+
+// Per-SKU line shares captured from the actual order rows, used by allocation
+function buildSkuShares(items: CleanOrderRow[]): SkuLineShare[] {
+  const map = new Map<string, SkuLineShare>()
+  for (const item of items) {
+    const s = map.get(item.sku)
+    if (s) {
+      s.quantity += item.quantity
+      s.price += item.productPrice
+    } else {
+      map.set(item.sku, { sku: item.sku, quantity: item.quantity, price: item.productPrice })
+    }
+  }
+  return [...map.values()]
+}
+
+function blankStats(sku: string, costs: Record<string, number>): SkuStats {
+  return {
+    sku,
+    unitsSold: 0,
+    grossRevenue: 0,
+    totalFees: 0,
+    totalCost: 0,
+    netProfit: 0,
+    marginPct: 0,
+    unitCost: costs[sku] ?? 0,
+    orderCount: 0,
+    hasCost: costs[sku] !== undefined,
+  }
+}
+
+// Per-SKU line shares captured at clean time; orders reconciled before this
+// field existed (or built without it) fall back to an even split.
+function sharesOf(o: ReconciledOrder): SkuLineShare[] {
+  if (o.skuShares && o.skuShares.length > 0) return o.skuShares
+  const evenPrice = o.productPrice / o.skus.length
+  const evenQty = Math.max(1, Math.round(o.quantity / o.skus.length))
+  return o.skus.map((sku) => ({ sku, quantity: evenQty, price: evenPrice }))
 }
 
 export function formatBaht(n: number): string {

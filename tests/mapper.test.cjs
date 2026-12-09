@@ -26,7 +26,7 @@ const orderMapping = [
 ]
 
 test('auto-mapping keeps Product Name separate from Product Price', () => {
-  const mapping = autoMap(
+  const { mapping } = autoMap(
     ['Order ID', 'SKU', 'Product Name', 'Quantity', 'Status', 'Product Price', 'Commission', 'Payment Fee'],
     ORDER_FIELDS,
   )
@@ -40,6 +40,19 @@ function parsed(headers, rows) {
     rows,
     fileName: 'fixture.csv',
     detectedPlatform: 'Shopee',
+    sheetName: 'CSV',
+    sheetNames: ['CSV'],
+    scan: {
+      sheetCount: 1,
+      rowsPerSheet: { CSV: rows.length + 1 },
+      headerRowNumber: 1,
+      headerConfidence: 'high',
+      emptySkippedRows: 0,
+      dataRowCount: rows.length,
+      duplicateColumns: [],
+      suspiciousColumns: [],
+      warnings: [],
+    },
   }
 }
 

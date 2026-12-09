@@ -110,6 +110,7 @@ export interface ReconciledOrder {
   differenceType: DifferenceType
   sku: string
   skus: string[]
+  skuShares?: SkuLineShare[]
   productName: string
   quantity: number
   orderStatus: string
@@ -131,6 +132,7 @@ export interface ReconciledOrder {
   sourceRefs: SourceRef[]
   matchedIncomeRows: SourceRef[]
   unmatchedIncomeRows: SourceRef[]
+  confidence: EvidenceConfidence
   evidence: EvidenceNote[]
   reviewState: ReviewState
 }
@@ -183,6 +185,12 @@ export interface SkuStats {
   unitCost: number
   orderCount: number
   hasCost: boolean
+}
+
+export interface SkuLineShare {
+  sku: string
+  quantity: number
+  price: number
 }
 
 export type SkuAllocation = 'none' | 'byPrice' | 'byQuantity'

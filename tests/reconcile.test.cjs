@@ -19,7 +19,7 @@ function order(orderId, overrides = {}) {
 }
 
 test('unpaid orders have no realized profit and expose a separate estimate', () => {
-  const [result] = reconcile([order('PENDING-1')], [], { 'SKU-1': 40 }, 5, false)
+  const { orders: [result] } = reconcile([order('PENDING-1')], [], { 'SKU-1': 40 }, 5, false)
 
   assert.equal(result.status, 'pending')
   assert.equal(result.actualPayout, null)
@@ -36,7 +36,7 @@ test('unpaid orders have no realized profit and expose a separate estimate', () 
 })
 
 test('an order absent from an attached income file remains pending, not a realized loss', () => {
-  const [result] = reconcile([order('PENDING-2')], [], { 'SKU-1': 110 }, 5, true)
+  const { orders: [result] } = reconcile([order('PENDING-2')], [], { 'SKU-1': 110 }, 5, true)
 
   assert.equal(result.status, 'pending')
   assert.equal(result.actualPayout, null)
@@ -50,7 +50,7 @@ test('an order absent from an attached income file remains pending, not a realiz
 })
 
 test('a cancelled order without a settlement row has unknown, not realized, profit', () => {
-  const [result] = reconcile(
+  const { orders: [result] } = reconcile(
     [order('CANCELLED-1', { orderStatus: 'ยกเลิก' })],
     [],
     { 'SKU-1': 40 },
@@ -69,7 +69,7 @@ test('a cancelled order without a settlement row has unknown, not realized, prof
 })
 
 test('a paid discrepancy is realized using the actual payout, not the expected payout', () => {
-  const [result] = reconcile(
+  const { orders: [result] } = reconcile(
     [order('PAID-1')],
     [{ rowIndex: 0, orderId: 'PAID-1', netPayout: 80 }],
     { 'SKU-1': 40 },
@@ -90,7 +90,7 @@ test('a paid discrepancy is realized using the actual payout, not the expected p
 })
 
 test('a real zero-payout row is settled data, not a missing payout', () => {
-  const [result] = reconcile(
+  const { orders: [result] } = reconcile(
     [order('ZERO-PAYOUT-1')],
     [{ rowIndex: 0, orderId: 'ZERO-PAYOUT-1', netPayout: 0 }],
     { 'SKU-1': 40 },
@@ -105,7 +105,7 @@ test('a real zero-payout row is settled data, not a missing payout', () => {
 })
 
 test('realized KPIs and SKU profit exclude pending orders while estimates remain separate', () => {
-  const results = reconcile(
+  const { orders: results } = reconcile(
     [order('PAID-2'), order('PENDING-3', { rowIndex: 1 })],
     [{ rowIndex: 0, orderId: 'PAID-2', netPayout: 85 }],
     { 'SKU-1': 40 },
@@ -145,7 +145,7 @@ test('multi-SKU orders remain correct at order level and are excluded from SKU p
       paymentFee: 10,
     }),
   ]
-  const [result] = reconcile(
+  const { orders: [result] } = reconcile(
     items,
     [{ rowIndex: 0, orderId: 'MULTI-1', netPayout: 260 }],
     { 'SKU-A': 40, 'SKU-B': 50 },
@@ -171,7 +171,7 @@ test('multiple line items with the same SKU are consolidated into that SKU', () 
     order('SAME-SKU-1', { sku: 'SKU-A', quantity: 1, productPrice: 100, commissionFee: 10, paymentFee: 5 }),
     order('SAME-SKU-1', { rowIndex: 1, sku: 'SKU-A', quantity: 1, productPrice: 50, commissionFee: 5, paymentFee: 2.5 }),
   ]
-  const [result] = reconcile(
+  const { orders: [result] } = reconcile(
     items,
     [{ rowIndex: 0, orderId: 'SAME-SKU-1', netPayout: 127.5 }],
     { 'SKU-A': 30 },

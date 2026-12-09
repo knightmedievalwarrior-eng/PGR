@@ -30,7 +30,6 @@ export default function Step5({
   const [backupDone, setBackupDone] = useState(false)
 
   const allocation: SkuAllocation = 'none'
-  const skuSummary = skuStats(orders, costMapFrom(orders), allocation)
   const anomalies = orders.filter(
     (o) =>
       o.status === 'discrepancy' ||

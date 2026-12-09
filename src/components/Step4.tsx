@@ -38,9 +38,6 @@ export default function Step4({
     const shortfall = actionable
       .filter((o) => o.discrepancy < 0)
       .reduce((s, o) => s + Math.abs(o.discrepancy), 0)
-    const overpaid = actionable
-      .filter((o) => o.discrepancy > 0)
-      .reduce((s, o) => s + o.discrepancy, 0)
     const pendingMoney = orders
       .filter((o) => o.status === 'pending')
       .reduce((s, o) => s + o.expectedPayout, 0)
